@@ -31,3 +31,6 @@ DerivedData/
 # Swift Package Manager
 .build/
 .swiftpm/
+# Python
+__pycache__/
+*.pyc

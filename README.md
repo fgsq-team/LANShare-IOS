@@ -2,7 +2,7 @@
 
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)]()
 [![iOS](https://img.shields.io/badge/iOS-26.5%2B-green.svg)]()
-[![Version](https://img.shields.io/badge/version-1.0-orange.svg)]()
+[![Version](https://img.shields.io/badge/version-1.0.1_dev-orange.svg)]()
 [![Swift](https://img.shields.io/badge/Swift-5%20%7C%20SwiftUI-orange.svg)]()
 
 LANShare iOS 版是 [Android 版 LANShare](https://github.com/fgsq-team/LANShare) 的原生移植，使用 SwiftUI 构建。只要处于同一局域网内，即可自动发现设备并实现文件、消息、媒体等内容的快速互传，无需手动输入 IP 地址。
@@ -115,13 +115,18 @@ xcodebuild -project LANShare.xcodeproj -scheme LANShare \
 # 导出 development ipa
 xcodebuild -exportArchive -archivePath /tmp/LANShare.xcarchive \
   -exportPath ./build -exportOptionsPlist ExportOptions.plist
+
+# 未签名 ipa（发布用，版本号逻辑与安卓版一致）
+python3 scripts/build_unsigned_ipa.py
 ```
+
+版本号只改 `scripts/build_unsigned_ipa.py` 顶部的 `VERSION_*` 常量，逻辑与安卓版 `app/build.gradle` 相同：`versionCode = 100000000 + YYMMDD*100 + 当日序号`，`versionName = <major>.<minor>.<patch>[_dev]`；产物名为 `LANShare_<versionName>_<versionCode>.ipa`，dev 版发布到 prerelease（tag `v<versionName>`，标题 `LANShare <versionName>`）。`--print-release-meta` 可只输出发布元信息。
 
 ## 安装与分发
 
 当前以 **ipa 自签**方式分发给具备动手能力的用户（正式上架 App Store 需付费开发者账号，后期盈利时再考虑）：
 
-1. 获取 `LANShare.ipa`；
+1. 从 Release 获取 `LANShare_<versionName>_<versionCode>.ipa`（未签名）；
 2. 用 **Sideloadly / AltStore / 爱思助手** 以**安装者自己的 Apple ID** 重签安装；
 3. 设置 → 通用 → VPN与设备管理 中信任开发者证书；
 4. 首次打开允许"本地网络"权限；

@@ -167,7 +167,7 @@ enum ResumeStore {
 
     /// 分段落地为最终文件
     static func finalizePart(_ part: String, to destination: String) -> String {
-        let target = FileUtil.avoidDuplication(destination)
+        let target = LSettings.shared.overwriteExistingFile ? destination : FileUtil.avoidDuplication(destination)
         try? FileManager.default.createDirectory(atPath: (target as NSString).deletingLastPathComponent,
                                                  withIntermediateDirectories: true)
         if FileManager.default.fileExists(atPath: target) {

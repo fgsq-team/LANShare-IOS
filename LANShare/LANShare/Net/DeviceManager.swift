@@ -41,6 +41,7 @@ final class DeviceManager {
 
     private let gate = NSLock()
     private var running = true
+    private var scanning = false
     weak var service: LANService?
 
     var onDevicesChanged: (() -> Void)?
@@ -54,6 +55,7 @@ final class DeviceManager {
     func setRunning(_ value: Bool) {
         gate.lock()
         running = value
+        if !value { scanning = false }
         gate.unlock()
     }
 
@@ -225,8 +227,18 @@ final class DeviceManager {
     // MARK: - 扫描循环 (Android: scanDevices)
 
     func startScanning() {
+        gate.lock()
+        guard !scanning else { gate.unlock(); return }
+        scanning = true
+        running = true
+        gate.unlock()
         LThread.run { [weak self] in
             guard let self else { return }
+            defer {
+                self.gate.lock()
+                self.scanning = false
+                self.gate.unlock()
+            }
             while self.isRunning {
                 self.refreshLocalDevices()
                 self.service?.checkNetworkChange()

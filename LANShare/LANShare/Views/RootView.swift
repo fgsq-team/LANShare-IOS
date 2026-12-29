@@ -20,6 +20,9 @@ struct RootView: View {
     @State private var showTokens = false
     @State private var showFileSync = false
     @State private var showDrawing = false
+    @State private var showScreenCast = false
+    @State private var showCameraCast = false
+    @State private var castTarget: Device?
     @State private var showPrivacy = false
     @State private var showSortMenu = false
     @State private var showSearchTypes = false
@@ -55,6 +58,10 @@ struct RootView: View {
             .navigationDestination(isPresented: $showDrawing) { DrawingView() }
             .navigationDestination(isPresented: $showTokens) { WebClientManagerView() }
             .navigationDestination(isPresented: $showFileSync) { FileSyncManagerView() }
+            .navigationDestination(isPresented: $showCameraCast) { CameraCastView() }
+            .navigationDestination(item: $castTarget) { device in
+                ScreenCastView(device: device)
+            }
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
         }
@@ -244,6 +251,13 @@ struct RootView: View {
         Button("网页客户端管理") { showTokens = true }
         Button("媒体共享管理") { showFileSync = true }
         Button("远程绘图") { showDrawing = true }
+        Button("控制设备") {
+            app.pickDevice(title: "选择要控制的设备", showAllDevices: false) { device in
+                guard let device, !device.isWeb else { return }
+                castTarget = device
+            }
+        }
+        Button("远程相机") { showCameraCast = true }
         if tab == .files {
             Divider()
             Button("文件排序方式") { showSortMenu = true }
@@ -545,6 +559,8 @@ struct SearchTypesSheet: View {
     }
 }
 
-#Preview {
-    RootView()
+struct RootView_Previews: PreviewProvider {
+    static var previews: some View {
+        RootView()
+    }
 }

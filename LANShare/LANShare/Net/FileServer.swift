@@ -24,6 +24,13 @@ final class LFileServer {
                 try LSyncFeatureHandler.handleMediaSync(service: service, stream: stream)
             case LCmd.fsDrawSyncRequest:
                 try LSyncFeatureHandler.handleDrawSync(service: service, device: device, stream: stream)
+            case LCmd.fsScreenShare:
+                // 收到对端“查看本机屏幕”请求：iOS 无法在应用内捕获整个系统画面，
+                // 明确拒绝并提示，而不是静默断开让对方一直等待。
+                _ = try stream.readString()
+                try stream.writeInt(LCmd.fsNotAgree)
+                stream.close()
+                service?.showToast("\(device.devName) 请求查看屏幕；iOS 需通过网页投屏/远程相机共享画面")
             default:
                 LLog.debug("V\(useV5 ? 5 : 4) unknown cmd: \(cmd)")
                 stream.close()
@@ -348,6 +355,8 @@ final class LFileServer {
 
     /// 续传偏量表(fileId -> 已完成字节)，接收端回复给发送端并自用，二者必须同源
     private func buildResumeMap(_ files: [MessageFileContent]) -> [String: Int64] {
+        // 覆盖模式下不允许沿用旧断点，确保整份重新落盘
+        guard !LSettings.shared.overwriteExistingFile else { return [:] }
         var map: [String: Int64] = [:]
         for file in files {
             let type = file.fileType
@@ -394,7 +403,9 @@ final class LFileServer {
         let dir = FileUtil.classifyFile(base: LSettings.shared.fileSavePath,
                                         category: LConst.category(for: fileItem.name))
         try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
-        return FileUtil.avoidDuplication((dir as NSString).appendingPathComponent(fileItem.name))
+        let target = (dir as NSString).appendingPathComponent(fileItem.name)
+        // Android: OVERWRITE_EXISTING_FILE 开启时同名文件直接覆盖，而非追加 (n)
+        return LSettings.shared.overwriteExistingFile ? target : FileUtil.avoidDuplication(target)
     }
 
     private func touch(_ path: String) {

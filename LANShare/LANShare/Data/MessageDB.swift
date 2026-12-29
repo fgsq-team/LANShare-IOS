@@ -10,6 +10,7 @@ final class LMessageDB {
     private static let message = 1
     private static let messageMedia = 2
     private static let messageFile = 3
+    /// 历史位置消息类型，功能已移除，读取时跳过
     private static let messageGps = 4
 
     private let db: LDatabase
@@ -132,8 +133,6 @@ final class LMessageDB {
             } else {
                 type = Self.messageFile
             }
-        } else if content is MessageGPSContent {
-            type = Self.messageGps
         } else if let time = content as? MessageTimeContent {
             type = Self.messageTime
             return [content.id, nil, type, nil, nil, nil, time.bindId, createTime, nil, nil,
@@ -197,8 +196,7 @@ final class LMessageDB {
                     ? MessageFolderContent() : MessageFileContent()
                 return decodeFile(item, row)
             case Self.messageGps:
-                let item = MessageGPSContent.from(jsonString: content) ?? MessageGPSContent()
-                return fill(item)
+                return nil
             default:
                 return fill(MessageTextContent())
             }

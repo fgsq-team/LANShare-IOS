@@ -24,6 +24,7 @@ enum LCmd {
     static let udpSendMediaPause: Int32 = 1008
     static let udpSendMediaNext: Int32 = 1009
     static let udpSendMediaPrevious: Int32 = 1010
+    /// 位置消息已停用，仅保留协议号以免与其它命令冲突
     static let udpSendMap: Int32 = 1011
 
     static let fsShareFile: Int32 = 1101
@@ -39,6 +40,7 @@ enum LCmd {
     static let fsDrawSyncRequest: Int32 = 1111
     static let fsDrawSyncAccept: Int32 = 1112
     static let fsDrawSyncReject: Int32 = 1113
+    static let fsScreenShare: Int32 = 1114 // 软件内投屏（V5 直连，长连接推裸流）
 
     static let fsData: UInt8 = 1
     static let fsEnd: UInt8 = 2
@@ -63,6 +65,48 @@ enum WSCmd {
     static let drawEvent: Int = 4
     static let ping: Int = 5
     static let pong: Int = 6
+    static let screenStart: Int = 7
+    static let screenStop: Int = 8
+    static let screenStatus: Int = 9
+    static let cameraStart: Int = 10
+    static let cameraStop: Int = 11
+    static let cameraStatus: Int = 12
+    static let cameraSwitch: Int = 13
+    static let screenAudio: Int = 14
+    static let screenControlEnable: Int = 15
+    static let screenControlDisable: Int = 16
+    static let screenTouch: Int = 17
+    static let screenControlStatus: Int = 18
+    static let screenKey: Int = 19
+    static let screenText: Int = 20
+    static let screenKeyEvent: Int = 21
+    static let screenScroll: Int = 22
+    static let screenWheel: Int = 23
+}
+
+/// 软件内投屏 V5 直连帧类型 (Android: constants/ScreenCastProtocol.java)
+enum ScreenCastProtocol {
+    static let videoConfig: Int32 = 1
+    static let videoFrame: Int32 = 2
+    static let audioConfig: Int32 = 3
+    static let audioFrame: Int32 = 4
+    static let touch: Int32 = 5
+    static let stop: Int32 = 6
+    static let keyFrameRequest: Int32 = 7
+    static let controlStatus: Int32 = 8
+    static let key: Int32 = 9
+    static let audioMute: Int32 = 10
+    static let scroll: Int32 = 11
+    static let text: Int32 = 12
+    static let keyEvent: Int32 = 13
+}
+
+/// 网页流二进制帧首字节 (Android: stream/StreamManager.java)
+enum LStreamFrameType {
+    static let videoInit: UInt8 = 1
+    static let videoFragment: UInt8 = 2
+    static let audioInit: UInt8 = 3
+    static let audioFragment: UInt8 = 4
 }
 
 /// 消息状态位 (Android: pojo/message/MessageContent.java)

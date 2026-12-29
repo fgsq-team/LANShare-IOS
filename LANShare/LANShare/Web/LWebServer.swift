@@ -53,20 +53,25 @@ final class LWebServer: LHttpServicing {
     /// 网页自身发出的消息不再回推给网页端 (Android: broadcastMessage(shareWS=false))
     private var suppressForward = false
     private var routesRegistered = false
+    private var streamHooksInstalled = false
 
     /// 需要 token 鉴权的路径 (Android: LHttpServer.paths)
     private let authPaths = [
         "/apps", "/media", "/files", "/compressMedias", "/apkfile/*", "/file/*",
-        "/wss", "/imageload/*", "/uploadFile", "/chatUploadFile", "/updateWebName",
+        "/wss", "/screen", "/camera", "/imageload/*", "/uploadFile", "/chatUploadFile", "/updateWebName",
     ]
 
-    /// 侧边栏菜单，与 Android WEB_MENUS 一致
+    /// 侧边栏菜单，与 Android WEB_MENUS 对齐。
+    /// iOS 应用内无法采集其他 App 画面（需独立的 ReplayKit Broadcast Upload Extension），
+    /// 因此暂时不返回 "网页投屏"(screen) 菜单；网页端为多端共用，仅由 initConfig.menus 控制。
+    /// 远程相机(camera) iOS 支持 AVFoundation + VideoToolbox 推流，保留。
     private let webMenus: [[String: Any]] = [
         ["key": "apps", "text": "软件", "icon": "nav-item-media-apps"],
         ["key": "media", "text": "图片", "icon": "nav-item-media-img"],
         ["key": "files", "text": "文件列表", "icon": "nav-item-media-folder"],
         ["key": "chat", "text": "消息记录", "icon": "nav-item-media-record"],
         ["key": "draw", "text": "远程绘图", "icon": "nav-item-media-record"],
+        ["key": "camera", "text": "远程相机", "icon": "nav-item-media-record"],
     ]
 
     private static let accessDenied = "访问权限已失效，请刷新主页后授权"
@@ -165,11 +170,12 @@ final class LWebServer: LHttpServicing {
             return
         }
         obj["cmd"] = WSCmd.drawEvent
+        obj["from"] = "app"
         broadcast(obj)
     }
 
     func sendClearDraw() {
-        broadcast(["cmd": WSCmd.drawEvent, "action": "clear"])
+        broadcast(["cmd": WSCmd.drawEvent, "action": "clear", "from": "app"])
     }
 
     func sendThemeChange(_ theme: String) {
@@ -478,6 +484,60 @@ final class LWebServer: LHttpServicing {
         engine.addPath("/wss") { [weak self] request, response in
             self?.handleWebSocket(request, response)
         }
+        engine.addPath("/screen") { [weak self] request, response in
+            self?.handleStreamWebSocket(request, response, manager: .screen)
+        }
+        engine.addPath("/camera") { [weak self] request, response in
+            self?.handleStreamWebSocket(request, response, manager: .camera)
+        }
+        installStreamHooks()
+    }
+
+    /// 绑定流管理器与应用内采集器 (Android: StreamManager ↔ ScreenCaptureService/CameraCaptureService)
+    private func installStreamHooks() {
+        guard !streamHooksInstalled else { return }
+        streamHooksInstalled = true
+        let screen = LStreamManager.screen
+        screen.onStartRequested = { [weak self] in
+            guard let self else { return }
+            // 软件内投屏（V5 直连）正在推流时，网页端直接复用同一路采集
+            guard !LStreamReceiver.shared.isSending else {
+                screen.update(status: LStreamManager.statusStreaming)
+                return
+            }
+            // iOS 应用内无法捕获其他 App 的画面；系统录屏需 ReplayKit Broadcast Upload Extension。
+            // 明确告知网页端原因，避免一直停在“等待授权”。
+            screen.update(status: LStreamManager.statusError,
+                          message: "iOS 不支持应用外系统录屏，请使用「远程相机」或观看其他设备投屏")
+        }
+        screen.onStopRequested = {
+            LStreamEncoder.screen.stop()
+            LStreamReceiver.shared.stopSending()
+        }
+        screen.onControlRequested = { enabled in
+            screen.setControlEnabled(enabled)
+        }
+        let camera = LStreamManager.camera
+        camera.onStartRequested = {
+            LStreamEncoder.camera.startCamera(front: false)
+        }
+        camera.onStopRequested = {
+            LStreamEncoder.camera.stop()
+        }
+        camera.onCameraSwitchRequested = {
+            LStreamEncoder.camera.switchCamera()
+        }
+    }
+
+    /// 对应 Android LHttpServer.authorizeWebClient(ip)
+    func authorizeWebClient(ip: String) {
+        guard !ip.isEmpty else { return }
+        if let record = service?.tokenDB.query(customIp: ip) {
+            if record.pass != 1 { service?.tokenDB.setPass(token: record.token, pass: 1) }
+        } else {
+            service?.tokenDB.add(token: LHttpSocketUtils.uuid(), custom: true,
+                                 pass: 1, ip: ip, name: "投屏设备")
+        }
     }
 
     private func serveStatic(_ name: String, _ response: LHttpResponse) throws {
@@ -539,6 +599,7 @@ final class LWebServer: LHttpServicing {
             "pass": pass,
             "theme": LSettings.shared.themeMode.webTheme,
             "menus": webMenus,
+            "input": "touch",
         ]
         try response.writeString(LJSON.string(payload))
     }
@@ -741,6 +802,53 @@ final class LWebServer: LHttpServicing {
         case WSCmd.ping:
             try? ws.sendString(LJSON.string(["cmd": WSCmd.pong]))
 
+        default:
+            break
+        }
+    }
+
+    // MARK: - /screen & /camera
+
+    /// 独立 WebSocket：仅传输 H.264 fMP4 二进制流与状态/控制命令
+    /// (Android: LHttpServer 的 /screen 与 /camera 路由)
+    private func handleStreamWebSocket(_ request: LHttpRequest, _ response: LHttpResponse,
+                                       manager: LStreamManager) {
+        let socket = request.socket
+        guard let ws = try? LWebSocketServer(secWebSocketKey: request.getHeaderValue("Sec-WebSocket-Key"),
+                                             socket: socket) else { return }
+        socket.setReadTimeout(seconds: 0)
+        manager.addClient(ws)
+        while !ws.isClosed {
+            guard let text = nextWebSocketMessage(ws) else { break }
+            guard let json = LJSON.object(from: text) else { continue }
+            let cmd = (json["cmd"] as? NSNumber)?.intValue ?? 0
+            manager.handleCommand(cmd, json: json, ws: ws)
+            if manager === LStreamManager.screen {
+                handleScreenControlCommand(cmd, json: json, ws: ws)
+            }
+        }
+        manager.removeClient(ws)
+        ws.close()
+        if !manager.hasClients {
+            manager.update(status: LStreamManager.statusStopped)
+            manager.onStopRequested?()
+        }
+    }
+
+    /// 网页远程控制命令：iOS 不支持系统级触摸/按键注入，统一回推 unavailable 状态
+    private func handleScreenControlCommand(_ cmd: Int, json: [String: Any], ws: LWebSocketServer) {
+        switch cmd {
+        case WSCmd.screenControlEnable, WSCmd.screenControlDisable,
+             WSCmd.screenTouch, WSCmd.screenKey, WSCmd.screenText,
+             WSCmd.screenKeyEvent, WSCmd.screenScroll, WSCmd.screenWheel:
+            let payload: [String: Any] = [
+                "cmd": WSCmd.screenControlStatus,
+                "enabled": false,
+                "input": "touch",
+                "kb": "none",
+                "reason": "iOS 不支持系统级远程控制注入",
+            ]
+            try? ws.sendString(LJSON.string(payload))
         default:
             break
         }

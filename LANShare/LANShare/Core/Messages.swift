@@ -16,7 +16,7 @@ class MessageContent: ObservableObject, Identifiable {
     @Published var checked: Bool = false
     @Published var textSelection: Bool = false
 
-    /// 数据库 messageType：-1 时间分隔 / 1 文本 / 2 媒体 / 3 文件 / 4 位置
+    /// 数据库 messageType：-1 时间分隔 / 1 文本 / 2 媒体 / 3 文件（4 为历史位置消息，已停用）
     var messageType: Int { 1 }
 
     init(id: String = MessageContent.newId(), content: String = "", isLeft: Bool = false) {
@@ -225,41 +225,6 @@ final class MessageAudioContent: MessageFileContent {
 
     init() {
         super.init(fileType: MessageFileContent.fileTypeAudio)
-    }
-}
-
-/// 位置消息 (Android: MessageGPSContent.java)
-final class MessageGPSContent: MessageContent {
-    /// 1=高德 2=百度 3=腾讯 4=Google
-    var type: Int = 4
-    var latitude: String = ""
-    var longitude: String = ""
-    var address: String = ""
-    var placeName: String = ""
-
-    override var messageType: Int { 4 }
-
-    var jsonObject: [String: Any] {
-        ["type": type, "latitude": latitude, "longitude": longitude, "address": address, "name": placeName]
-    }
-
-    var jsonString: String {
-        guard let d = try? JSONSerialization.data(withJSONObject: jsonObject),
-              let s = String(data: d, encoding: .utf8) else { return "{}" }
-        return s
-    }
-
-    static func from(jsonString: String) -> MessageGPSContent? {
-        guard let data = jsonString.data(using: .utf8),
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
-        let g = MessageGPSContent()
-        g.type = obj["type"] as? Int ?? 4
-        g.latitude = "\(obj["latitude"] ?? "")"
-        g.longitude = "\(obj["longitude"] ?? "")"
-        g.address = obj["address"] as? String ?? ""
-        g.placeName = obj["name"] as? String ?? ""
-        g.content = g.placeName.isEmpty ? g.address : g.placeName
-        return g
     }
 }
 

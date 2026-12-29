@@ -1,13 +1,27 @@
 import Foundation
 
-/// 绘图同步事件 (Android: DrawingView 的 action/x/y/color/strokeWidth)
+/// 绘图同步事件 (Android: DrawingView.sendDrawEvent / lanshareChat.js sendWebDraw)
+/// 坐标一律使用 0.0~1.0 归一化值，由渲染端按自身画布尺寸换算，适配不同分辨率。
 struct LDrawEvent {
     let action: String
     let x: Float
     let y: Float
-    /// 0xAARRGGBB
+    /// 0xAARRGGBB（Android int / JS signed int）
     let color: Int
     let strokeWidth: Float
+    /// 对应 Android DrawingView 的 "app" / "web"，用于网页端防止回显
+    let from: String
+
+    init(action: String, x: Float, y: Float, color: Int, strokeWidth: Float, from: String = "app") {
+        self.action = action
+        self.x = x
+        self.y = y
+        self.color = color
+        self.strokeWidth = strokeWidth
+        self.from = from
+    }
+
+    static let clear = LDrawEvent(action: "clear", x: 0, y: 0, color: 0, strokeWidth: 0)
 
     static func from(jsonString: String) -> LDrawEvent? {
         guard let data = jsonString.data(using: .utf8),
@@ -17,11 +31,23 @@ struct LDrawEvent {
                           x: (obj["x"] as? NSNumber)?.floatValue ?? 0,
                           y: (obj["y"] as? NSNumber)?.floatValue ?? 0,
                           color: (obj["color"] as? NSNumber)?.intValue ?? 0,
-                          strokeWidth: (obj["strokeWidth"] as? NSNumber)?.floatValue ?? 0)
+                          strokeWidth: (obj["strokeWidth"] as? NSNumber)?.floatValue ?? 0,
+                          from: (obj["from"] as? String) ?? "app")
     }
 
+    /// 与 Android DrawingView.sendDrawEvent 完全一致：
+    /// {"cmd": WSCmd.DRAW_EVENT, "action": ..., "x": 归一化, "y": 归一化,
+    ///  "color": AARRGGBB, "strokeWidth": ..., "from": "app"}
     var jsonString: String {
-        let obj: [String: Any] = ["action": action, "x": x, "y": y, "color": color, "strokeWidth": strokeWidth]
+        let obj: [String: Any] = [
+            "cmd": WSCmd.drawEvent,
+            "action": action,
+            "x": x,
+            "y": y,
+            "color": color,
+            "strokeWidth": strokeWidth,
+            "from": from,
+        ]
         guard let data = try? JSONSerialization.data(withJSONObject: obj),
               let json = String(data: data, encoding: .utf8) else { return "{}" }
         return json
@@ -44,6 +70,8 @@ final class LDrawSyncManager {
     var onDisconnected: ((Device) -> Void)?
     /// 收到远端绘图事件
     var onRemoteDraw: ((LDrawEvent) -> Void)?
+    /// 接收端被绑定到远端请求时触发（Android: DrawingActivity.setupReceiverSync）
+    var onReceiverBound: ((Device) -> Void)?
     /// 断连时的额外清理（接收端用于清理绘图页引用）
     var onDisconnectCallback: (() -> Void)?
 
@@ -89,7 +117,7 @@ final class LDrawSyncManager {
         }
     }
 
-    /// 接收端绑定已有连接
+    /// 接收端绑定已有连接 (Android: DrawSyncManager.bindStreams)
     func bind(stream: LTcpStream, device: Device) {
         writeLock.lock()
         self.stream?.close()
@@ -97,6 +125,7 @@ final class LDrawSyncManager {
         targetDevice = device
         connectedFlag = true
         writeLock.unlock()
+        LThread.main { [weak self] in self?.onReceiverBound?(device) }
     }
 
     /// 发送接受响应（接收端调用，与后续写入共用同一把锁）

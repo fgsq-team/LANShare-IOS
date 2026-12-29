@@ -17,13 +17,16 @@ struct SettingView: View {
     @State private var restartPrompt = false
     @State private var showThemePicker = false
     @State private var showPrivacy = false
+    @State private var showCastTrust = false
 
     var body: some View {
         Form {
             generalSection
+            networkSection
             switchesSection
             mediaSection
             fileSection
+            castSection
             Section {
                 Button("隐私声明", action: { showPrivacy = true })
                 Button("恢复默认设置") { restoreDefaults() }
@@ -76,6 +79,15 @@ struct SettingView: View {
 
             actionRow("设置主题", settings.themeMode.label, "选择") { showThemePicker = true }
                 .sheet(isPresented: $showThemePicker) { ThemePickerSheet() }
+
+            Picker("语言", selection: $settings.languageMode) {
+                ForEach(LanguageMode.allCases) { Text($0.label).tag($0) }
+            }
+
+            Picker("更新渠道", selection: $settings.updateChannel) {
+                Text("官方服务器").tag(0)
+                Text("GitHub 开发版").tag(1)
+            }
 
             actionRow("设置文件储存路径", settings.relativeFilePath, "修改") {
                 pathDraft = settings.relativeFilePath
@@ -164,15 +176,56 @@ struct SettingView: View {
         service.showToast("消息密钥已更新")
     }
 
+    // MARK: - 网络与发现
+
+    private var networkSection: some View {
+        Section {
+            Picker("设备搜索模式", selection: Binding(get: { settings.discoveryMode },
+                                                  set: { newValue in
+                                                      settings.discoveryMode = newValue
+                                                      service.applyDiscoveryMode()
+                                                  })) {
+                ForEach(DiscoveryMode.allCases) { Text($0.label).tag($0) }
+            }
+        } header: {
+            Text("网络与发现")
+        } footer: {
+            Text("与 Android 端 _lanshare._tcp mDNS 服务互通；混合模式同时启用 UDP 广播与 mDNS。")
+        }
+    }
+
+    // MARK: - 投屏与授权
+
+    private var castSection: some View {
+        Section {
+            Picker("投屏授权保活", selection: $settings.castKeepAliveMinutes) {
+                Text("关闭").tag(0)
+                Text("30 分钟").tag(30)
+                Text("1 小时").tag(60)
+                Text("1 天").tag(1440)
+            }
+            actionRow("投屏信任设备", "\(settings.castTrustedDevices.count) 台", "管理") {
+                showCastTrust = true
+            }
+            .sheet(isPresented: $showCastTrust) { CastTrustSheet() }
+        } header: {
+            Text("投屏与网页授权")
+        } footer: {
+            Text("iOS 可观看其他设备投屏并通过网页端开启远程相机；系统画面采集需 ReplayKit 扩展。")
+        }
+    }
+
     // MARK: - 功能开关
 
     private var switchesSection: some View {
         Section("功能开关") {
             LToggle("接收文件无需确认", detail: "开启时收到文件将不再提示", isOn: $settings.notRecvDialog)
+            LToggle("同名文件直接覆盖", detail: "开启后收到同名文件不再追加 (n) 后缀", isOn: $settings.overwriteExistingFile)
             LToggle("加密传输文件", detail: "开启后传输文件时加密数据包，但同时传输速度会极大减少", isOn: $settings.encData)
             LToggle("开启网页文件访问", detail: "开启后可使用网页界面上传下载文件或者发送消息", isOn: $settings.webService)
             LToggle("网页开放局域网访问(不安全)", detail: "开启后在局域网可直接访问LANShare网页服务，不需要在手机端同意，开启此选项可能会造成数据泄露，请谨慎开启", isOn: $settings.webOpen)
             LToggle("保存消息记录", detail: "开启后会保存所有消息内容", isOn: $settings.saveMessage)
+            LToggle("同步通知消息", detail: "与 Android 端同步通知相关设置", isOn: $settings.syncNotification)
             LToggle("单个设备发送文件时默认选中此设备", detail: "设备列表中只有一个设备时默认选中此设备发送文件", isOn: $settings.defaultSelectOnlyOneDevice)
             LToggle("显示隐藏文件", detail: "文件管理中是否显示隐藏的文件", isOn: $settings.showHiddenFiles)
         }
@@ -230,7 +283,57 @@ struct SettingView: View {
         settings.tcpPort = LConst.defaultFileServerPort
         settings.udpPort = LConst.defaultUdpPort
         settings.messageKeyCipher = LConst.defaultMessageKey
+        settings.overwriteExistingFile = false
+        settings.discoveryMode = .hybrid
+        settings.languageMode = .system
+        settings.updateChannel = 0
+        settings.syncNotification = false
+        settings.castKeepAliveMinutes = 0
+        settings.castTrustedDevices = []
+        service.applyDiscoveryMode()
         service.showToast("已恢复默认设置")
+    }
+}
+
+/// 投屏信任设备白名单 (Android: SettingActivity.showCastTrustDialog)
+private struct CastTrustSheet: View {
+    @StateObject private var settings = LSettings.shared
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if settings.castTrustedDevices.isEmpty {
+                    Text("暂无信任设备")
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(settings.castTrustedDevices.indices, id: \.self) { index in
+                        let entry = settings.castTrustedDevices[index]
+                        HStack {
+                            VStack(alignment: .leading) {
+                                Text(entry["name"] as? String ?? "未知设备")
+                                Text("UUID: \(entry["uuid"] as? String ?? "")")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Button("撤销") { revoke(index) }
+                                .font(.caption)
+                        }
+                    }
+                    Button("清空全部授权", role: .destructive) {
+                        settings.castTrustedDevices = []
+                    }
+                }
+            }
+            .navigationTitle("投屏信任设备")
+            .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("完成") { dismiss() } } }
+        }
+    }
+
+    private func revoke(_ index: Int) {
+        guard settings.castTrustedDevices.indices.contains(index) else { return }
+        settings.castTrustedDevices.remove(at: index)
     }
 }
 

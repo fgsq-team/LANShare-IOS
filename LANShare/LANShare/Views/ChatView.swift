@@ -2,7 +2,6 @@ import SwiftUI
 import Combine
 import AVFoundation
 import UIKit
-import CoreLocation
 
 /// 聊天多选删除状态；删除栏在 RootView 底部（Android: DataCenterActivity.setDeleteMode）
 final class ChatSelection: ObservableObject {
@@ -170,14 +169,6 @@ struct ChatView: View {
             HStack(spacing: 8) {
                 deviceChip
                 Spacer()
-                Button {
-                    sendLocation()
-                } label: {
-                    Label("发送位置", systemImage: "location.circle")
-                        .font(.system(size: 13))
-                }
-                .buttonStyle(.borderless)
-                .foregroundStyle(LColor.primary)
             }
             HStack(alignment: .bottom, spacing: 8) {
                 TextField("发送消息", text: $selection.draft, axis: .vertical)
@@ -239,19 +230,6 @@ struct ChatView: View {
         selection.draft = ""
         service.sendTextMessage(text, to: app.chatTarget, isClip: isClip)
     }
-
-    /// 发送位置 (Android: udpSendMap)
-    private func sendLocation() {
-        LLocationShare.shared.current { latitude, longitude, address in
-            let gps = MessageGPSContent()
-            gps.latitude = latitude
-            gps.longitude = longitude
-            gps.address = address
-            gps.placeName = address
-            gps.content = address
-            service.sendGPS(gps, to: app.chatTarget)
-        }
-    }
 }
 
 /// 40dp 圆形发送键，按下变深、禁用变灰 (Android: btn_send_circle_background 的四态)
@@ -277,100 +255,26 @@ private struct SendCircleButton: View {
     }
 }
 
-/// 单次定位 (Android: 高德/腾讯定位；iOS 用系统定位)
-final class LLocationShare: NSObject, CLLocationManagerDelegate {
-    static let shared = LLocationShare()
-
-    private let manager = CLLocationManager()
-    private var pending: ((String, String, String) -> Void)?
-    private let geocoder = CLGeocoder()
-
-    private override init() {
-        super.init()
-        manager.delegate = self
-        manager.desiredAccuracy = kCLLocationAccuracyHundredMeters
-    }
-
-    func current(_ completion: @escaping (String, String, String) -> Void) {
-        pending = completion
-        switch manager.authorizationStatus {
-        case .notDetermined:
-            manager.requestWhenInUseAuthorization()
-        case .denied, .restricted:
-            pending = nil
-            LANService.shared.showToast("没有定位权限")
-        default:
-            manager.requestLocation()
-        }
-    }
-
-    func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
-        guard let location = locations.last else { return }
-        let latitude = String(format: "%.6f", location.coordinate.latitude)
-        let longitude = String(format: "%.6f", location.coordinate.longitude)
-        resolveAddress(latitude: latitude, longitude: longitude, coordinate: location.coordinate)
-    }
-
-    private func resolveAddress(latitude: String, longitude: String, coordinate: CLLocationCoordinate2D) {
-        let completion = pending
-        pending = nil
-        let location = CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
-        geocoder.reverseGeocodeLocation(location) { marks, _ in
-            let mark = marks?.first
-            let name = [mark?.name, mark?.subLocality, mark?.locality]
-                .compactMap { $0 }
-                .filter { !$0.isEmpty }
-                .joined(separator: " ")
-            DispatchQueue.main.async {
-                completion?(latitude, longitude, name.isEmpty ? "\(latitude),\(longitude)" : name)
-            }
-        }
-    }
-
-    func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
-        pending = nil
-        LANService.shared.showToast("定位失败：\(error.localizedDescription)")
-    }
-
-    func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
-        let status = manager.authorizationStatus
-        if status == .authorizedWhenInUse || status == .authorizedAlways {
-            manager.requestLocation()
-        }
-    }
-}
-
 /// 单条消息 (Android: ChatAdapter 的多种 itemViewType)
 struct MessageRowView: View {
     @ObservedObject var message: MessageContent
     @ObservedObject private var selection = ChatSelection.shared
 
     var body: some View {
-        if message is MessageTimeContent || message is MessageGPSContent {
+        if message is MessageTimeContent {
             centeredLine
         } else {
             row
         }
     }
 
-    /// 时间分隔与位置消息都是居中细字 (Android: chat_time_item / chat_left_gps_item)
+    /// 时间分隔居中细字 (Android: chat_time_item)
     private var centeredLine: some View {
-        Group {
-            if let time = message as? MessageTimeContent {
-                Text(LFormat.chatTime(time.createTime))
-            } else {
-                Text(message.content)
-            }
-        }
-        .font(.system(size: 12))
-        .foregroundStyle(message is MessageTimeContent ? LColor.itemText : LColor.chatInfoText)
-        .frame(maxWidth: .infinity)
-        .padding(.top, 10)
-        .onTapGesture {
-            guard !(message is MessageTimeContent), !selection.deleteMode else { return }
-            guard let gps = message as? MessageGPSContent else { return }
-            LAppModel.shared.copyToPasteboard("\(gps.latitude),\(gps.longitude)")
-        }
+        Text(LFormat.chatTime(message.createTime))
+            .font(.system(size: 12))
+            .foregroundStyle(LColor.itemText)
+            .frame(maxWidth: .infinity)
+            .padding(.top, 10)
     }
 
     private var row: some View {

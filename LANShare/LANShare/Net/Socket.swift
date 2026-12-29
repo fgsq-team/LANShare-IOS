@@ -155,6 +155,11 @@ final class LTcpStream {
         }
         let fd = socket(target.family, SOCK_STREAM, 0)
         guard fd >= 0 else { throw LSError.socketCreate(lastError()) }
+        // 对齐 Android ScreenCastReceiver.start：投屏裸流是实时帧，接收窗口太小会在高码率下
+        // 让对端发送队列积压（发送端一见丢帧就降码率 + 丢整段等关键帧 → 画面糊、动一下卡一两秒），
+        // 连之前先开大；显式设置会关掉系统自动调优，所以直接给到 1MB（安卓 512KB 会被内核翻倍）
+        var rcvBuf: Int32 = 1024 * 1024
+        setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &rcvBuf, socklen_t(MemoryLayout<Int32>.size))
         var flags = fcntl(fd, F_GETFL, 0)
         _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
         let connected = target.withPointer { Darwin.connect(fd, $0, $1) }
@@ -244,15 +249,49 @@ final class LTcpStream {
         }
     }
 
-    /// 等价于 CustomDataInputStream.readFully
+    /// 等价于 CustomDataInputStream.readFully；直接 recv 进目标缓冲区，
+    /// 不再每 64KB 分配/零填充/拷贝一次（投屏大帧每秒几十次，原来一帧要多搬 2~3 遍）
     func readFully(_ count: Int) throws -> [UInt8] {
-        var out = [UInt8]()
-        out.reserveCapacity(count)
-        while out.count < count {
-            let chunk = try readUpTo(count - out.count)
-            out.append(contentsOf: chunk)
+        guard count > 0 else { return [] }
+        var out = [UInt8](repeating: 0, count: count)
+        readLock.lock()
+        defer { readLock.unlock() }
+        guard !closed else { throw LSError.closed }
+        try out.withUnsafeMutableBytes { raw in
+            let base = raw.baseAddress!.assumingMemoryBound(to: UInt8.self)
+            var got = 0
+            while got < count {
+                let n = recv(fd, base + got, count - got, 0)
+                if n > 0 { got += n; continue }
+                if n == 0 { throw LSError.closed }
+                if errno == EINTR { continue }
+                if errno == EAGAIN || errno == EWOULDBLOCK { throw LSError.timeout }
+                throw LSError.io(lastError())
+            }
         }
         return out
+    }
+
+    /// 读满 count 字节直接返回 Data，省掉整帧 [UInt8] → Data 的拷贝（投屏裸流读帧走这里）
+    func readData(_ count: Int) throws -> Data {
+        guard count > 0 else { return Data() }
+        var data = Data(count: count)
+        readLock.lock()
+        defer { readLock.unlock() }
+        guard !closed else { throw LSError.closed }
+        try data.withUnsafeMutableBytes { raw in
+            let base = raw.baseAddress!.assumingMemoryBound(to: UInt8.self)
+            var got = 0
+            while got < count {
+                let n = recv(fd, base + got, count - got, 0)
+                if n > 0 { got += n; continue }
+                if n == 0 { throw LSError.closed }
+                if errno == EINTR { continue }
+                if errno == EAGAIN || errno == EWOULDBLOCK { throw LSError.timeout }
+                throw LSError.io(lastError())
+            }
+        }
+        return data
     }
 
     func readByte() throws -> UInt8 {
@@ -282,14 +321,23 @@ final class LTcpStream {
     }
 
     func write(_ data: [UInt8]) throws {
+        try writeBuffer(data, count: data.count)
+    }
+
+    /// Data 直写，避免控制帧再转一次 [UInt8]。
+    func writeData(_ data: Data) throws {
+        try writeBuffer(data, count: data.count)
+    }
+
+    private func writeBuffer<B: ContiguousBytes>(_ data: B, count: Int) throws {
         writeLock.lock()
         defer { writeLock.unlock() }
         guard !closed else { throw LSError.closed }
         var offset = 0
         try data.withUnsafeBytes { raw in
-            let base = raw.bindMemory(to: UInt8.self).baseAddress!
-            while offset < data.count {
-                let sent = Darwin.send(fd, base + offset, data.count - offset, 0)
+            guard let base = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
+            while offset < count {
+                let sent = Darwin.send(fd, base + offset, count - offset, 0)
                 if sent > 0 {
                     offset += sent
                     continue

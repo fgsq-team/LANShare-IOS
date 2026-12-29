@@ -125,15 +125,6 @@ final class LUdpServer {
                 return
             }
             service?.receiveTextMessage(text, from: device, isClip: isClip)
-        case LCmd.udpSendMap:
-            let json = dec.getString()
-            if let gps = MessageGPSContent.from(jsonString: json) {
-                gps.isLeft = true
-                gps.userName = device.devName
-                gps.devMode = device.devMode
-                gps.status = MessageStatus.success
-                service?.receiveMessage(gps)
-            }
         default:
             break
         }
@@ -190,21 +181,4 @@ final class LUdpServer {
         }
     }
 
-    /// 位置消息（UDP_SEND_MAP）
-    func broadcastGPS(_ gps: MessageGPSContent, to toDevice: Device?) {
-        let targets = toDevice.map { [$0] } ?? deviceManager.deviceList()
-        LThread.run { [weak self] in
-            guard let self else { return }
-            for dev in targets where dev.isIPv4 && !dev.isWeb {
-                guard let from = self.deviceManager.matchLocalDevice(for: dev) else { continue }
-                let enc = self.deviceManager.makeUdpBody(from: from, size: 1024)
-                _ = enc.setCmd(LCmd.udpSendMap)
-                _ = enc.putString(gps.jsonString)
-                if let ch = try? LUdpChannel.sending(localIP: from.devIP) {
-                    try? ch.send(DeviceManager.packet(from: enc), to: dev.devIP, port: LSettings.shared.udpPort)
-                    ch.close()
-                }
-            }
-        }
-    }
 }

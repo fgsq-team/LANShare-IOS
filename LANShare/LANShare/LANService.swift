@@ -12,6 +12,8 @@ protocol LHttpServicing: AnyObject {
     /// 绘图事件转发给网页端 (WSCmd.DRAW_EVENT)
     func sendDrawEvent(_ json: String)
     func sendClearDraw()
+    /// 软件内投屏等主动动作预授权观看端的网页访问 (Android: LHttpServer.authorizeWebClient)
+    func authorizeWebClient(ip: String)
 }
 
 /// 待用户确认的接收请求 (Android: LCmd.SERVICE_IF_RECIVE_FILES + RecvFileCallback)
@@ -60,6 +62,7 @@ final class LANService: ObservableObject {
 
     // MARK: - 管理器
     private(set) lazy var deviceManager = DeviceManager(service: self)
+    private(set) lazy var mdnsDiscovery = LMdnsDiscovery(deviceManager: deviceManager)
     private(set) lazy var fileSend = LFileSender(service: self)
     private(set) lazy var fileServer = LFileServer(service: self)
     private(set) lazy var udpServer = LUdpServer(deviceManager: deviceManager, service: self)
@@ -109,6 +112,7 @@ final class LANService: ObservableObject {
     func start() {
         guard !isRunning else { return }
         isRunning = true
+        deviceManager.setRunning(true)
         ResumeStore.cleanupExpired()
         initData()
         netSignature = Self.networkSignature()
@@ -120,11 +124,14 @@ final class LANService: ObservableObject {
         monitor.start(queue: netQueue)
         pathMonitor = monitor
         udpServer.start()
+        if LSettings.shared.discoveryMode.useUdp {
+            deviceManager.startScanning()
+        }
+        mdnsDiscovery.start(mode: LSettings.shared.discoveryMode)
         tcpServer.start()
         // 网页路由始终注册，是否放行由 TcpServer 的 webService 开关决定，运行期改开关无需重启
         LWebServer.shared.start(service: self)
         deviceManager.notifyAllDevicesOnline()
-        deviceManager.startScanning()
         deviceManager.onDevicesChanged = { [weak self] in
             guard let self else { return }
             self.devices = self.deviceManager.allDeviceList()
@@ -143,8 +150,22 @@ final class LANService: ObservableObject {
         deviceManager.setRunning(false)
         tcpServer.stop()
         udpServer.stop()
+        mdnsDiscovery.stop()
         LWebServer.shared.stop()
         deviceManager.notifyAllDevicesOffline()
+    }
+
+    /// 对应 LANService.applyDiscoveryMode()：运行期切换 UDP / mDNS / 混合发现
+    func applyDiscoveryMode() {
+        guard isRunning else { return }
+        let mode = LSettings.shared.discoveryMode
+        mdnsDiscovery.applyMode(mode)
+        if mode.useUdp {
+            deviceManager.setRunning(true)
+            deviceManager.startScanning()
+        } else {
+            deviceManager.setRunning(false)
+        }
     }
 
     /// 对应 initData：刷新本机各网卡身份
@@ -179,6 +200,8 @@ final class LANService: ObservableObject {
         deviceManager.refreshLocalDevices()
         deviceManager.evictOffSubnet()
         udpServer.start()
+        mdnsDiscovery.stop()
+        mdnsDiscovery.start(mode: LSettings.shared.discoveryMode)
         tcpServer.stop()
         tcpServer.start()
         deviceManager.notifyAllDevicesOnline()
@@ -218,10 +241,6 @@ final class LANService: ObservableObject {
         addMessage(content)
     }
 
-    func receiveMessage(_ gps: MessageGPSContent) {
-        addMessage(gps)
-    }
-
     /// 发送文本消息给某个设备（nil = 所有设备）
     /// isClip 为 true 时写入对方剪贴板 (Android: 长按发送键)
     func sendTextMessage(_ text: String, to device: Device?, isClip: Bool = false) {
@@ -250,14 +269,6 @@ final class LANService: ObservableObject {
         content.status = MessageStatus.success
         addMessage(content)
         udpServer.broadcastMessage(to: device, text: text, isClip: true)
-    }
-
-    func sendGPS(_ gps: MessageGPSContent, to device: Device?) {
-        gps.isLeft = false
-        gps.userName = devName
-        gps.status = MessageStatus.success
-        addMessage(gps)
-        udpServer.broadcastGPS(gps, to: device)
     }
 
     /// 对应 checkAndAddChatTime：超过 5 分钟插入时间分隔
